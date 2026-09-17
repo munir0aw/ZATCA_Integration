@@ -237,21 +237,19 @@ def build_zatca_tax_section(invoice, sales_invoice_doc):
         tax_scheme_id.text = "VAT"
 
         # --- VAT accounting currency (SAR) total (BT-111) ---
-        # ZATCA requires this second TaxTotal only when the document currency
-        # differs from the VAT accounting currency (SAR); omit it for SAR invoices.
-        if doc_currency != "SAR":
-            sar_taxtotal = ET.SubElement(invoice, "cac:TaxTotal")
-            sar_taxamount = ET.SubElement(sar_taxtotal, "cbc:TaxAmount")
-            sar_taxamount.set("currencyID", "SAR")
+        # BR-KSA-68 makes cbc:TaxCurrencyCode mandatory, and BR-KSA-EN16931-09 then
+        # requires exactly one cac:TaxTotal without a cac:TaxSubtotal, so this total
+        # must be emitted even when the document currency already is SAR.
+        sar_taxtotal = ET.SubElement(invoice, "cac:TaxTotal")
+        sar_taxamount = ET.SubElement(sar_taxtotal, "cbc:TaxAmount")
+        sar_taxamount.set("currencyID", "SAR")
 
-            # Convert VAT to SAR using conversion_rate from invoice
-            conversion_rate = Decimal(str(sales_invoice_doc.get("conversion_rate", 1))) or Decimal(
-                "1"
-            )
-            sar_vat_amount = (tax_amount * conversion_rate).quantize(
-                Decimal("0.01"), rounding=ROUND_HALF_UP
-            )
-            sar_taxamount.text = str(sar_vat_amount)
+        # Convert VAT to SAR using conversion_rate from invoice (1 when already SAR)
+        conversion_rate = Decimal(str(sales_invoice_doc.get("conversion_rate", 1))) or Decimal("1")
+        sar_vat_amount = (tax_amount * conversion_rate).quantize(
+            Decimal("0.01"), rounding=ROUND_HALF_UP
+        )
+        sar_taxamount.text = str(sar_vat_amount)
 
         # --- Legal Monetary Total ---
         legal_total = ET.SubElement(invoice, "cac:LegalMonetaryTotal")
