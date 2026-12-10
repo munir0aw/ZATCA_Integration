@@ -47,6 +47,28 @@ def get_item_tax_rate_fallback(single_item, tax_account_head):
     return rate_map.get(tax_account_head, 0) or 0
 
 
+def get_item_tax_percent_v16(sales_invoice_doc, tax_row, single_item):
+    """
+    ERPNext v16 no longer stores `item_wise_tax_detail` (JSON) on the tax row.
+    Per-item tax now lives in the invoice's `item_wise_tax_details` child table
+    (Item Wise Tax Detail), linked by `item_row` (item row name) and `tax_row`
+    (tax row name). Returns the tax rate for the item, or None if not found.
+    """
+    for detail in sales_invoice_doc.get("item_wise_tax_details") or []:
+        if detail.get("item_row") == single_item.name and detail.get("tax_row") == tax_row.name:
+            return detail.get("rate") or 0
+    return None
+
+
+def get_item_tax_percent(sales_invoice_doc, tax_row, single_item):
+    """v15 JSON path first, then the v16 child table, then None."""
+    legacy_detail = tax_row.get("item_wise_tax_detail")
+    if legacy_detail:
+        _amount, percent = extract_tax_details_for_item(legacy_detail, single_item.item_code)
+        return percent
+    return get_item_tax_percent_v16(sales_invoice_doc, tax_row, single_item)
+
+
 def calculate_total_item_tax(sales_invoice_doc):
     """Getting tax total for items"""
     TAX_ERROR_MESSAGE = "Tax Calculation Error"
@@ -54,9 +76,7 @@ def calculate_total_item_tax(sales_invoice_doc):
         total_tax = 0
         tax_row = sales_invoice_doc.taxes[0]
         for single_item in sales_invoice_doc.items:
-            _item_tax_amount, tax_percent = extract_tax_details_for_item(
-                tax_row.item_wise_tax_detail, single_item.item_code
-            )
+            tax_percent = get_item_tax_percent(sales_invoice_doc, tax_row, single_item)
             if tax_percent is None:
                 tax_percent = get_item_tax_rate_fallback(single_item, tax_row.account_head)
             total_tax = total_tax + (single_item.net_amount * (tax_percent / 100))
