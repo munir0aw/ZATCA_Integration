@@ -41,6 +41,23 @@ frappe.ui.form.on('Sales Invoice', {
             frm.trigger('add_submit_button');
             if (
                 frm.doc.docstatus === 1 &&
+                ["REPORTED", "CLEARED"].includes(frm.doc.custom_zatca_submit_status) &&
+                (!frm.doc.custom_invoice_xml || !frm.doc.custom_invoice_qr_code)
+            ) {
+                frm.add_custom_button(__("Restore XML & QR"), () => {
+                    frappe.call({
+                        method: "zatca_integration.clearence_util.restore_einvoice_files",
+                        args: { invoice: frm.doc.name },
+                        freeze: true,
+                        freeze_message: __("Restoring XML and QR…"),
+                        callback() {
+                            frm.reload_doc();
+                        },
+                    });
+                }, __("ZATCA Actions"));
+            }
+            if (
+                frm.doc.docstatus === 1 &&
                 frm.doc.currency &&
                 frm.doc.currency !== "SAR" &&
                 frm.doc.custom_invoice_qr_code &&

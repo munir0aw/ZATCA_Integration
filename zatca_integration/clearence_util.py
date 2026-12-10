@@ -1,3 +1,4 @@
+import ast
 import base64
 import io
 import json
@@ -337,7 +338,7 @@ def _save_invoice_xml(doc, cleared_invoice_xml):
         }
     )
     file_doc.insert()
-    doc.custom_invoice_xml = file_doc.file_url
+    _set_attach_field(doc, "custom_invoice_xml", file_doc.file_url)
 
 
 def _save_qr_code(doc, cleared_invoice_xml):
@@ -347,7 +348,17 @@ def _save_qr_code(doc, cleared_invoice_xml):
         {"doctype": "File", "file_name": doc.name + ".png", "content": qr_code, "is_private": False}
     )
     qr_doc.insert()
-    doc.custom_invoice_qr_code = qr_doc.file_url
+    _set_attach_field(doc, "custom_invoice_qr_code", qr_doc.file_url)
+
+
+def _set_attach_field(doc, fieldname, file_url):
+    """Set an attach field on the doc and, for an already-submitted invoice
+    (Resubmit / Report from the form), write it straight to the database.
+    On a resubmit nothing saves the doc afterwards, so without this the
+    XML / QR would be lost even though ZATCA accepted the invoice."""
+    doc.set(fieldname, file_url)
+    if doc.get("docstatus") == 1 and frappe.db.exists(doc.doctype, doc.name):
+        frappe.db.set_value(doc.doctype, doc.name, fieldname, file_url, update_modified=False)
 
 
 # ZATCA Phase-2 QR (TLV) tags for the invoice totals
@@ -501,6 +512,47 @@ def generate_missing_sar_qr(invoice):
     if not file_url:
         frappe.throw(_("Could not build the SAR QR from the signed invoice XML."))
     return file_url
+
+
+@frappe.whitelist()
+def restore_einvoice_files(invoice):
+    """Rebuild the XML / QR files of an invoice ZATCA already accepted.
+
+    Uses the stored Zatca Transactions record, so nothing is sent to ZATCA
+    again. For invoices whose files were lost on Resubmit."""
+    doc = frappe.get_doc("Sales Invoice", invoice)
+    doc.check_permission("write")
+
+    if doc.docstatus != 1:
+        frappe.throw(_("Only submitted invoices can be restored."))
+    if doc.get("custom_zatca_submit_status") not in ("REPORTED", "CLEARED"):
+        frappe.throw(_("This invoice was not accepted by ZATCA (REPORTED / CLEARED)."))
+
+    transaction = frappe.get_all(
+        "Zatca Transactions",
+        filters={"invoice_id": doc.name, "response_code": ["in", [200, 202]]},
+        fields=["request_body", "response_body"],
+        order_by="transaction_time desc",
+        limit=1,
+    )
+    if not transaction:
+        frappe.throw(_("No successful ZATCA transaction found for this invoice."))
+
+    try:
+        response_json = json.loads(transaction[0].response_body or "{}")
+        # request_body was stored as str(dict), so it is a Python literal, not JSON
+        invoice_request = ast.literal_eval(transaction[0].request_body or "{}")
+    except (ValueError, SyntaxError):
+        frappe.throw(_("The stored ZATCA transaction could not be read."))
+
+    customer_type = frappe.db.get_value("Customer", doc.customer, "customer_type")
+    xml = _get_cleared_invoice_xml(response_json, invoice_request, customer_type)
+
+    _save_invoice_xml(doc, xml)
+    _save_qr_code(doc, xml)
+    if _needs_sar_qr_code(doc.currency):
+        _save_sar_qr_code(doc, xml)
+    return True
 
 
 def _get_cleared_invoice_xml(response_json, invoice_request, customer_type):
