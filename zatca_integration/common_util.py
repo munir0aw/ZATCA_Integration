@@ -55,14 +55,35 @@ def validate_company_buyer_identification(customer):
         )
 
 
-def get_buyer_information(customer_name):
+def get_buyer_address_name(customer, invoice_address=None):
+    """Address to report for the buyer: the invoice's own Customer Address, else
+    the customer's primary address, else any address linked to the customer."""
+    if invoice_address:
+        return invoice_address
+    if customer.customer_primary_address:
+        return customer.customer_primary_address
+    linked = frappe.get_all(
+        "Dynamic Link",
+        filters={
+            "link_doctype": "Customer",
+            "link_name": customer.name,
+            "parenttype": "Address",
+        },
+        fields=["parent"],
+        limit=1,
+    )
+    return linked[0].parent if linked else None
+
+
+def get_buyer_information(customer_name, invoice_address=None):
     customer = frappe.get_doc("Customer", customer_name)
     country_code = get_country_code(customer.custom_country)
 
     if customer.customer_type == "Company":
-        address = frappe.get_doc("Address", customer.customer_primary_address)
-        if not address:
-            frappe.throw("Customer must have a primary address")
+        address_name = get_buyer_address_name(customer, invoice_address)
+        if not address_name:
+            frappe.throw("Set a Customer Address on the invoice or on the customer")
+        address = frappe.get_doc("Address", address_name)
 
         validate_company_buyer_identification(customer)
 

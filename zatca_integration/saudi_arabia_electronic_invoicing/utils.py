@@ -18,6 +18,8 @@ from frappe import _
 from frappe.utils import add_months, get_datetime, get_site_path
 from PIL import Image
 
+from zatca_integration.common_util import get_buyer_address_name
+
 
 def log_zatca_error(title, message="", reference_doctype=None, reference_name=None, traceback=None):
     """Record ZATCA failures in the site Error Log."""
@@ -458,9 +460,8 @@ def get_address(sales_invoice_doc):
     """
     Returns both the Company and Customer billing addresses.
     - Company address is fetched from ZATCA CSR Settings via Compliance CSID.
-    - Customer address is resolved:
-        1. From customer_primary_address if set.
-        2. Else from the first linked Address via Dynamic Link.
+    - Customer address:
+        see common_util.get_buyer_address_name (invoice address first).
     """
 
     # -------- COMPANY ADDRESS --------
@@ -485,28 +486,7 @@ def get_address(sales_invoice_doc):
 
     # -------- CUSTOMER ADDRESS --------
     customer_doc = frappe.get_doc("Customer", sales_invoice_doc.customer)
-    address_name = None
-
-    # Priority 1: customer_primary_address
-    if customer_doc.customer_primary_address:
-        address_name = customer_doc.customer_primary_address
-    else:
-        # remember to choose customer primary address
-        if customer_doc.customer_type != "Individual":
-            frappe.msgprint("Remember to choose customer primary address on Customer doctype")
-        # Priority 2: Dynamic Link
-        customer_link = frappe.get_all(
-            "Dynamic Link",
-            filters={
-                "link_doctype": "Customer",
-                "link_name": sales_invoice_doc.customer,
-                "parenttype": "Address",
-            },
-            fields=["parent"],
-            limit=1,
-        )
-        if customer_link:
-            address_name = customer_link[0].parent
+    address_name = get_buyer_address_name(customer_doc, sales_invoice_doc.customer_address)
 
     if not address_name:
         if customer_doc.customer_type != "Individual":

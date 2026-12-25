@@ -10,6 +10,7 @@ from frappe.utils.data import flt, get_time
 
 from zatca_integration.common_util import (
     generate_invoice_hash,
+    get_buyer_address_name,
     get_registration_scheme_code,
     validate_company_buyer_identification,
 )
@@ -659,13 +660,10 @@ def customer_data(invoice, sales_invoice_doc):
             }
             address = SimpleNamespace(**address_dict)
 
-            # Frappe v13 compatibility
-            if int(frappe.__version__.split(".", maxsplit=1)[0]) == 13:
-                if sales_invoice_doc.customer_address:
-                    address = frappe.get_doc("Address", sales_invoice_doc.customer_address)
-            else:
-                if customer_doc.customer_primary_address:
-                    address = frappe.get_doc("Address", customer_doc.customer_primary_address)
+            # The full document, for county / po_box which get_address does not return
+            address_name = get_buyer_address_name(customer_doc, sales_invoice_doc.customer_address)
+            if address_name:
+                address = frappe.get_doc("Address", address_name)
 
             if not address:
                 frappe.throw(_("Customer address is mandatory for non-B2C customers."))
