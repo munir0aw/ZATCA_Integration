@@ -11,6 +11,8 @@ from frappe.utils.data import flt, get_time
 from zatca_integration.common_util import (
     generate_invoice_hash,
     get_buyer_address_name,
+    get_buyer_vat_number,
+    get_delivery_date,
     get_registration_scheme_code,
     validate_company_buyer_identification,
 )
@@ -711,9 +713,10 @@ def customer_data(invoice, sales_invoice_doc):
 
         # Tax Info
         cac_partytaxscheme_1 = ET.SubElement(cac_party_2, "cac:PartyTaxScheme")
-        if address and address.country == "Saudi Arabia" and customer_doc.custom_vat_number:
+        vat_number = get_buyer_vat_number(customer_doc)
+        if address and address.country == "Saudi Arabia" and vat_number:
             cbc_company_id = ET.SubElement(cac_partytaxscheme_1, "cbc:CompanyID")
-            cbc_company_id.text = customer_doc.custom_vat_number
+            cbc_company_id.text = vat_number
 
         cac_taxscheme_1 = ET.SubElement(cac_partytaxscheme_1, "cac:TaxScheme")
         cbc_id_5 = ET.SubElement(cac_taxscheme_1, "cbc:ID")
@@ -742,7 +745,7 @@ def delivery_and_payment_means(invoice, sales_invoice_doc, is_return):
     try:
         cac_delivery = ET.SubElement(invoice, "cac:Delivery")
         cbc_actual_delivery_date = ET.SubElement(cac_delivery, "cbc:ActualDeliveryDate")
-        cbc_actual_delivery_date.text = str(sales_invoice_doc.due_date)
+        cbc_actual_delivery_date.text = str(get_delivery_date(sales_invoice_doc))
 
         cac_payment_means = ET.SubElement(invoice, "cac:PaymentMeans")
         cbc_payment_means_code = ET.SubElement(cac_payment_means, "cbc:PaymentMeansCode")
@@ -767,7 +770,7 @@ def delivery_and_payment_means_for_compliance(invoice, sales_invoice_doc, compli
     try:
         cac_delivery = ET.SubElement(invoice, "cac:Delivery")
         cbc_actual_delivery_date = ET.SubElement(cac_delivery, "cbc:ActualDeliveryDate")
-        cbc_actual_delivery_date.text = str(sales_invoice_doc.due_date)
+        cbc_actual_delivery_date.text = str(get_delivery_date(sales_invoice_doc))
 
         cac_payment_means = ET.SubElement(invoice, "cac:PaymentMeans")
         cbc_payment_means_code = ET.SubElement(cac_payment_means, "cbc:PaymentMeansCode")
