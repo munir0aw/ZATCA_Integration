@@ -3,6 +3,7 @@ import base64
 
 import frappe
 from frappe import _
+from frappe.utils import flt
 
 from zatca_integration.saudi_arabia_electronic_invoicing.signing_engine.generate_final_xml import (
     item_data,
@@ -104,6 +105,26 @@ def is_file_attached(file_url):
     return file_url and frappe.db.exists("File", {"file_url": file_url})
 
 
+def validate_invoice_lines_and_taxes(sales_invoice_doc):
+    """Stop with a clear message on data the XML builder cannot represent."""
+    if not sales_invoice_doc.taxes:
+        frappe.throw(
+            _(
+                "Sales Invoice {0} has no rows in Sales Taxes and Charges. "
+                "Add a tax row (use a 0% template for zero-rated or exempt sales)."
+            ).format(sales_invoice_doc.name)
+        )
+
+    negative_rows = [str(item.idx) for item in sales_invoice_doc.items if flt(item.rate) < 0]
+    if negative_rows:
+        frappe.throw(
+            _(
+                "Sales Invoice {0} has a negative rate in item row(s) {1}. ZATCA does not accept "
+                "negative prices: use one line with the net amount, or issue a credit note."
+            ).format(sales_invoice_doc.name, ", ".join(negative_rows))
+        )
+
+
 @frappe.whitelist(allow_guest=False)
 def process_invoice_for_zatca_submission(
     invoice_number,
@@ -123,6 +144,7 @@ def process_invoice_for_zatca_submission(
         invoice, uuid1, sales_invoice_doc = salesinvoice_data(
             invoice, invoice_number, sales_invoice_doc=sales_invoice_doc
         )
+        validate_invoice_lines_and_taxes(sales_invoice_doc)
 
         customer_doc = frappe.get_doc("Customer", sales_invoice_doc.customer)
         if compliance_type == "0":
