@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 import frappe
 from frappe import _
-from frappe.utils.data import get_time
+from frappe.utils.data import flt, get_time
 
 from zatca_integration.common_util import (
     generate_invoice_hash,
@@ -793,9 +793,9 @@ def add_document_level_discount_with_tax(invoice, sales_invoice_doc):
     """
     try:
         if sales_invoice_doc.currency == "SAR":
-            discount_amount = abs(sales_invoice_doc.get("base_discount_amount", 0.0))
+            discount_amount = abs(flt(sales_invoice_doc.get("base_discount_amount")))
         else:
-            discount_amount = abs(sales_invoice_doc.get("discount_amount", 0.0))
+            discount_amount = abs(flt(sales_invoice_doc.get("discount_amount")))
 
         if not discount_amount:
             return invoice
@@ -875,10 +875,10 @@ def add_document_level_discount_with_tax_template(invoice, sales_invoice_doc):
             cac_allowance_charge, "cbc:Amount", currencyID=sales_invoice_doc.currency
         )
         if sales_invoice_doc.currency == "SAR":
-            base_discount_amount = abs(sales_invoice_doc.get("base_discount_amount", 0.0))
+            base_discount_amount = abs(flt(sales_invoice_doc.get("base_discount_amount")))
             cbc_amount.text = f"{base_discount_amount:.2f}"
         else:
-            discount_amount = abs(sales_invoice_doc.get("discount_amount", 0.0))
+            discount_amount = abs(flt(sales_invoice_doc.get("discount_amount")))
             cbc_amount.text = f"{discount_amount:.2f}"
 
         # Tax Category Section

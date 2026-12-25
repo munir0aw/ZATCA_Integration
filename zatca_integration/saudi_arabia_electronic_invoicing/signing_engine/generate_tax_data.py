@@ -5,6 +5,7 @@ from decimal import ROUND_HALF_UP, Decimal
 
 import frappe
 from frappe import _
+from frappe.utils import flt
 
 from zatca_integration.saudi_arabia_electronic_invoicing.utils import get_zatca_tax_category_details
 
@@ -211,11 +212,11 @@ def build_zatca_tax_section(invoice, sales_invoice_doc):
         # Calculate taxable amount (net of discounts)
         if sales_invoice_doc.taxes[0].included_in_print_rate == 0:
             taxable_amount = Decimal(str(sales_invoice_doc.total)) - Decimal(
-                str(sales_invoice_doc.get("discount_amount", 0.0))
+                str(flt(sales_invoice_doc.get("discount_amount")))
             )
         else:
             taxable_amount = Decimal(str(sales_invoice_doc.net_total)) - Decimal(
-                str(sales_invoice_doc.get("discount_amount", 0.0))
+                str(flt(sales_invoice_doc.get("discount_amount")))
             )
 
         # Document currency code (BT-5)
@@ -297,7 +298,7 @@ def build_zatca_tax_section(invoice, sales_invoice_doc):
 
         allowance = ET.SubElement(legal_total, "cbc:AllowanceTotalAmount")
         allowance.set("currencyID", doc_currency)
-        allowance.text = str(abs(sales_invoice_doc.get("discount_amount", 0.0)))
+        allowance.text = str(abs(flt(sales_invoice_doc.get("discount_amount"))))
 
         total_amount = abs(taxable_amount) + abs(tax_amount)
 

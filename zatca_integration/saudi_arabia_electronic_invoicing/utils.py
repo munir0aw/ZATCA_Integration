@@ -938,9 +938,10 @@ def delete_gl_and_payment_ledgers(invoice_name):
 
 
 def delete_zatca_transaction(invoice_name):
-    zatca_txn_name = frappe.get_value("ZATCA Transaction", {"sales_invoice": invoice_name}, "name")
-    if zatca_txn_name:
-        frappe.delete_doc("ZATCA Transaction", zatca_txn_name, force=1)
+    for name in frappe.get_all(
+        "Zatca Transactions", filters={"invoice_id": invoice_name}, pluck="name"
+    ):
+        frappe.delete_doc("Zatca Transactions", name, force=1)
 
 
 def delete_return_invoice(original_invoice_name):
