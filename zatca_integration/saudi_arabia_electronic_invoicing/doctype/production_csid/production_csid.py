@@ -96,12 +96,14 @@ class ProductionCSID(Document):
         }
         data = {"compliance_request_id": compliance_csid.request_id}
 
+        response = None
         try:
             response = requests.post(
                 zatca_environment.production_csid_api,
                 headers=headers,
                 auth=HTTPBasicAuth(compliance_csid.binary_security_token, compliance_csid.secret),
                 json=data,
+                timeout=60,
             )
 
             response.raise_for_status()
