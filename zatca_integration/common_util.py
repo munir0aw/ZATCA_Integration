@@ -1,5 +1,6 @@
 import base64
 import hashlib
+import re
 import xml.etree.ElementTree as ET
 
 import frappe
@@ -35,6 +36,25 @@ def is_foreign_customer(customer):
     return bool(country) and country != "Saudi Arabia"
 
 
+def get_delivery_date(doc):
+    """Supply date: the invoice's Delivery Date, or its posting date when empty."""
+    return doc.custom_delivery_date or doc.posting_date
+
+
+def is_valid_saudi_vat_number(vat_number):
+    """15 digits, starting and ending with 3 (ZATCA rule BR-KSA-44)."""
+    return bool(re.fullmatch(r"3[0-9]{13}3", vat_number or ""))
+
+
+def get_buyer_vat_number(customer):
+    """The customer's VAT Number; else its Tax ID, if that is a Saudi VAT number."""
+    vat_number = (customer.custom_vat_number or "").strip()
+    if vat_number:
+        return vat_number
+    tax_id = (customer.get("tax_id") or "").strip()
+    return tax_id if is_valid_saudi_vat_number(tax_id) else ""
+
+
 def validate_company_buyer_identification(customer):
     """
     ZATCA E-Invoicing Resolution Annex 5.3–5.4:
@@ -44,13 +64,18 @@ def validate_company_buyer_identification(customer):
     if customer.customer_type != "Company" or is_foreign_customer(customer):
         return
 
-    has_vat = bool(customer.custom_vat_number or customer.get("tax_id"))
+    vat_number = get_buyer_vat_number(customer)
+    if vat_number and not is_valid_saudi_vat_number(vat_number):
+        frappe.throw(
+            f"VAT Number of customer {customer.name} must be 15 digits, starting and ending with 3."
+        )
+    has_vat = bool(vat_number)
     has_registration = bool(
         customer.custom_registration_scheme and customer.custom_registration_number
     )
     if not (has_vat or has_registration):
         frappe.throw(
-            "Saudi company customers must have a VAT Number or both "
+            "Saudi company customers must have a valid VAT Number or both "
             "Registration Scheme and Registration Number."
         )
 
@@ -123,7 +148,7 @@ def get_buyer_information(customer_name, invoice_address=None):
 
         return {
             "organizationName": customer.customer_name,
-            "vatNumber": customer.custom_vat_number,
+            "vatNumber": get_buyer_vat_number(customer),
             "registrationScheme": (
                 get_registration_scheme_code(customer.custom_registration_scheme)
                 if customer.custom_registration_scheme

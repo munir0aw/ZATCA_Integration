@@ -20,6 +20,7 @@ from zatca_integration.common_util import (
     decode_invoice,
     generate_invoice_hash,
     get_buyer_information,
+    get_delivery_date,
     get_seller_information,
 )
 from zatca_integration.saudi_arabia_electronic_invoicing.signing_engine.final_invoice_signing import (  # noqa: E501
@@ -304,13 +305,9 @@ def validate_invoice_dates(doc, company, customer_type):
     else:
         frappe.throw("Invalid format for posting_date. Must be a string or date object.")
 
-    # Set and Validate Delivery Date
-    if isinstance(doc.custom_delivery_date, date):
-        delivery_date = doc.custom_delivery_date.strftime("%Y-%m-%d")
-    elif isinstance(doc.custom_delivery_date, str):
-        delivery_date = datetime.strptime(doc.custom_delivery_date, "%Y-%m-%d").strftime("%Y-%m-%d")
-    else:
-        frappe.throw("Invalid format for custom_delivery_date. Must be a string or date object.")
+    delivery_date = _format_delivery_date(get_delivery_date(doc))
+    if not delivery_date:
+        frappe.throw(_("Delivery Date is not a valid date."))
 
     # Validate Invoice Date and Delivery Date for ZATCA Compliance
     if company.custom_enforce_date_validation == 1:
@@ -730,7 +727,7 @@ def _prepare_invoice_data(doc, config, validate_dates=True):
     invoice_time = time_formatter(doc.posting_time)
 
     # Handle delivery date
-    delivery_date = _format_delivery_date(doc.custom_delivery_date)
+    delivery_date = _format_delivery_date(get_delivery_date(doc))
 
     # Validate dates if required
     if validate_dates and config["company"].custom_enforce_date_validation == 1:
