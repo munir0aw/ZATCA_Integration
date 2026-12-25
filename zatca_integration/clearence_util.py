@@ -1,5 +1,6 @@
 import ast
 import base64
+import hashlib
 import io
 import json
 import random
@@ -34,6 +35,13 @@ from zatca_integration.saudi_arabia_electronic_invoicing.utils import (
     time_formatter,
 )
 
+# (connect, read) seconds for every call to ZATCA
+REQUEST_TIMEOUT = (10, 60)
+ACCEPTED_CODES = (200, 202)
+# ZATCA may or may not have processed the request (0 = no usable reply), so the
+# same signed XML is sent again instead of creating a new submission. 5xx too.
+RESEND_SAME_CODES = (0, 208, 401, 408, 409, 429)
+
 
 def generate_einvoice(doc, submit_now=True, skip_success_message=False):
     company = frappe.get_doc("Company", doc.company)
@@ -54,6 +62,12 @@ def generate_einvoice(doc, submit_now=True, skip_success_message=False):
     customer_type = customer.customer_type
 
     compliance_type = get_compliance_type(doc, customer_type)
+
+    if not doc.custom_is_zatca_test:
+        previous = _find_reusable_transaction(doc, config)
+        if previous:
+            _resume_submission(doc, config, customer_type, previous)
+            return
 
     backend_start_time = time_module.time()
     if doc.custom_is_zatca_test:
@@ -111,81 +125,175 @@ def generate_einvoice(doc, submit_now=True, skip_success_message=False):
     validate_invoice_dates(doc, company, customer_type)
     if not skip_success_message and not frappe.flags.get("zatca_bulk_report"):
         frappe.msgprint("Sales Invoice sent to ZATCA", alert=True)
-    try:
-        if customer_type == "Company":
-            zatca_status_field = "clearanceStatus"
-            response, zatca_time_taken = _submit_clearance_request(config, payload)
-        elif customer_type == "Individual":
-            zatca_status_field = "reportingStatus"
-            response, zatca_time_taken = _submit_reporting_request(config, payload, doc)
-        else:
-            pass
-    except requests.exceptions.RequestException as e:
-        log_zatca_error(
-            title="ZATCA Invoice Clearance Request Failed",
-            message=str(e),
-            reference_doctype=doc.doctype,
-            reference_name=doc.name,
-            traceback=frappe.get_traceback(),
-        )
-        frappe.throw("Error Clearing Invoice, " + str(e))
 
+    status_code, response_json, duration = _send_to_zatca(config, payload, customer_type)
+
+    # Committed before anything else can fail: ZATCA may already hold the invoice,
+    # and a rollback must not make this site forget that.
     _save_transaction(
-        doc, invoice_data, response, payload, backend_time_taken, zatca_time_taken, config
+        doc,
+        invoice_data,
+        status_code,
+        response_json,
+        payload,
+        backend_time_taken,
+        duration,
+        config,
     )
-    _handle_zatca_response(doc, response, invoice_data, payload, zatca_status_field)
+    frappe.db.commit()
+
+    _handle_zatca_response(
+        doc, status_code, response_json, invoice_data, payload, _status_field(customer_type)
+    )
 
 
-def _submit_reporting_request(config, payload, doc):
-    """Submit reporting request for Individual customers."""
-    # Process invoice XML for individual customers
-    # if doc.custom_invoice_xml:
-    #     invoice_xml = decode_invoice(payload.get('invoice'))
-    #     _save_invoice_xml(doc, invoice_xml)
-    #     _save_qr_code(doc, invoice_xml)
+def _status_field(customer_type):
+    return "clearanceStatus" if customer_type == "Company" else "reportingStatus"
+
+
+def _send_to_zatca(config, payload, customer_type):
+    """Clear (Company) or report (Individual) an invoice.
+
+    Returns (status_code, response_json, seconds). status_code is 0 when there
+    was no reply, so the caller can always record the attempt."""
+    if customer_type == "Company":
+        url = config["zatca_environment"].invoice_clearance_api
+    elif customer_type == "Individual":
+        url = config["zatca_environment"].invoice_reporting_api
+    else:
+        frappe.throw("Customer Type is not Supported")
 
     start_time = time_module.time()
-
     try:
         response = requests.post(
-            config["zatca_environment"].invoice_reporting_api,
+            url,
             headers=get_clearence_headers(),
             auth=HTTPBasicAuth(
                 config["production_csid"].binary_security_token, config["production_csid"].secret
             ),
             json=payload,
+            timeout=REQUEST_TIMEOUT,
         )
-        end_time = time_module.time()
-        return response, {"duration": end_time - start_time}
-
     except requests.exceptions.RequestException as e:
-        log_zatca_error(
-            title="ZATCA Invoice Reporting Request Failed",
-            message=str(e),
-            traceback=frappe.get_traceback(),
-        )
-        frappe.throw(f"Error Reporting Invoice: {str(e)}")
+        return 0, {"message": str(e)}, time_module.time() - start_time
 
-
-def _submit_clearance_request(config, payload):
-    """Submit clearance request for Company customers."""
-    start_time = time_module.time()
-
+    duration = time_module.time() - start_time
+    status_code = response.status_code
     try:
-        response = requests.post(
-            config["zatca_environment"].invoice_clearance_api,
-            headers=get_clearence_headers(),
-            auth=HTTPBasicAuth(
-                config["production_csid"].binary_security_token, config["production_csid"].secret
-            ),
-            json=payload,
+        response_json = response.json()
+    except ValueError:
+        response_json = None
+
+    if not isinstance(response_json, dict):
+        # e.g. a gateway's HTML error page; a success without a body is unusable
+        response_json = {"message": (response.text or "")[:2000]}
+        if status_code in ACCEPTED_CODES:
+            status_code = 0
+
+    return status_code, response_json, duration
+
+
+def _invoice_fingerprint(doc):
+    """Identifies the content that was signed, to detect an edited draft."""
+    data = [
+        doc.customer,
+        str(doc.posting_date),
+        doc.currency,
+        flt(doc.grand_total, 2),
+        flt(doc.discount_amount, 2),
+        [[row.item_code, flt(row.qty), flt(row.rate)] for row in doc.items],
+        [[row.account_head, flt(row.rate), flt(row.tax_amount, 2)] for row in doc.taxes],
+    ]
+    return hashlib.sha256(json.dumps(data).encode()).hexdigest()
+
+
+def _find_reusable_transaction(doc, config):
+    """Return an earlier submission that must not be replaced by a new one."""
+    filters = {"invoice_id": doc.name, "production_csid": config["production_csid"].name}
+    fields = [
+        "name",
+        "response_code",
+        "response_body",
+        "request_body",
+        "invoice_uuid",
+        "invoice_icv",
+        "previous_invoice_hash",
+    ]
+
+    def latest(extra):
+        rows = frappe.get_all(
+            "Zatca Transactions",
+            filters={**filters, **extra},
+            fields=fields,
+            order_by="transaction_time desc",
+            limit=1,
         )
+        return rows[0] if rows else None
 
-        end_time = time_module.time()
-        return response, {"duration": end_time - start_time}
+    transaction = latest({"response_code": ["in", ACCEPTED_CODES]}) or latest({})
+    if not transaction:
+        return None
 
-    except requests.exceptions.RequestException as e:
-        frappe.throw(f"Error Clearing Invoice: {str(e)}")
+    code = int(transaction.response_code or 0)
+    accepted = code in ACCEPTED_CODES
+    if not accepted and code not in RESEND_SAME_CODES and code < 500:
+        return None
+
+    # request_body is stored as str(dict)
+    stored = ast.literal_eval(transaction.request_body or "{}")
+    fingerprint = stored.pop("fingerprint", None)
+    changed = fingerprint != _invoice_fingerprint(doc)
+
+    if accepted and fingerprint and changed:
+        frappe.throw(
+            _(
+                "ZATCA already accepted Sales Invoice {0} with different content or posting "
+                "date. Restore the original values, or submit them and issue a credit note."
+            ).format(doc.name)
+        )
+    if not accepted and changed:
+        return None
+
+    transaction.payload = stored
+    return transaction
+
+
+def _resume_submission(doc, config, customer_type, transaction):
+    """Apply a stored acceptance, or send the same signed invoice again."""
+    accepted = int(transaction.response_code or 0) in ACCEPTED_CODES
+    if not accepted:
+        validate_invoice_dates(doc, config["company"], customer_type)
+
+    invoice_data = _prepare_invoice_data(doc, config, validate_dates=False)
+    invoice_data.update(
+        {
+            "unique_invoice_identifier": transaction.invoice_uuid,
+            "invoice_counter_value": transaction.invoice_icv,
+            "previous_invoice_hash": transaction.previous_invoice_hash,
+        }
+    )
+    payload = transaction.payload
+
+    if accepted:
+        status_code = int(transaction.response_code)
+        response_json = json.loads(transaction.response_body or "{}")
+    else:
+        status_code, response_json, duration = _send_to_zatca(config, payload, customer_type)
+        # Same submission, so transaction_time (the hash chain order) is kept
+        frappe.db.set_value(
+            "Zatca Transactions",
+            transaction.name,
+            {
+                "response_code": status_code,
+                "response_body": json.dumps(response_json),
+                "zatca_elapsed_time": duration * 1000,
+            },
+        )
+        frappe.db.commit()
+
+    _handle_zatca_response(
+        doc, status_code, response_json, invoice_data, payload, _status_field(customer_type)
+    )
 
 
 def validate_invoice_dates(doc, company, customer_type):
@@ -210,9 +318,15 @@ def validate_invoice_dates(doc, company, customer_type):
 
 
 def _save_transaction(
-    doc, invoice_data, response, payload, backend_time_taken, zatca_time_taken, config
+    doc,
+    invoice_data,
+    status_code,
+    response_json,
+    payload,
+    backend_time_taken,
+    zatca_time_taken,
+    config,
 ):
-    response_data = response.json()
     """Save transaction record to database"""
     transaction = frappe.get_doc(
         {
@@ -224,28 +338,38 @@ def _save_transaction(
             "previous_invoice_hash": invoice_data["previous_invoice_hash"],
             "egs_serial_number": config["compliance_csr"].csrserialnumber,
             "production_csid": config["production_csid"].name,
-            "request_body": str(payload),
-            "response_code": response.status_code,
-            "response_body": json.dumps(response_data),
+            "request_body": str({**payload, "fingerprint": _invoice_fingerprint(doc)}),
+            "response_code": status_code,
+            "response_body": json.dumps(response_json),
             "backend_elapsed_time": backend_time_taken * 1000,
-            "zatca_elapsed_time": zatca_time_taken["duration"] * 1000,
+            "zatca_elapsed_time": zatca_time_taken * 1000,
             "transaction_time": frappe.utils.now_datetime(),
         }
     )
-    transaction.insert()
+    transaction.insert(ignore_permissions=True)
 
 
-def _handle_zatca_response(doc, response, invoice_data, payload, zatca_status):
+def _handle_zatca_response(doc, status_code, response_json, invoice_data, payload, zatca_status):
     """Handle ZATCA API response"""
-    response = response
-    response_json = response.json()
     zatca_status_field = response_json.get(zatca_status)
 
-    if response.status_code in [200, 202]:
+    if status_code in ACCEPTED_CODES:
         _handle_success_response(doc, response_json, invoice_data, payload, zatca_status_field)
-    elif response.status_code == 303:
+    elif status_code == 0:
+        _handle_error_response(doc, "FAILED", json.dumps(response_json))
+        log_zatca_error(
+            title="ZATCA Invoice Submission: no reply",
+            message=json.dumps(response_json),
+            reference_doctype=doc.doctype,
+            reference_name=doc.name,
+        )
+        frappe.db.commit()
+        frappe.throw(
+            _("No reply from ZATCA. Submit the invoice again to resend the same signed copy.")
+        )
+    elif status_code == 303:
         _handle_error_response(doc, "FAILED", json.dumps(response_json.get("message", "")))
-    elif response.status_code == 400:
+    elif status_code == 400:
         validation_results = json.dumps(response_json.get("validationResults", ""))
         _handle_error_response(doc, zatca_status_field, validation_results)
         log_zatca_error(
@@ -254,7 +378,7 @@ def _handle_zatca_response(doc, response, invoice_data, payload, zatca_status):
             reference_doctype=doc.doctype,
             reference_name=doc.name,
         )
-    elif response.status_code == 401:
+    elif status_code == 401:
         _handle_error_response(doc, "FAILED", json.dumps(response_json))
         log_zatca_error(
             title="ZATCA Invoice Submission Unauthorized",
@@ -263,7 +387,7 @@ def _handle_zatca_response(doc, response, invoice_data, payload, zatca_status):
             reference_name=doc.name,
         )
         frappe.throw("Error submitting invoice, Invalid Credentials")
-    elif response.status_code == 500:
+    elif status_code == 500:
         _handle_error_response(doc, "FAILED", json.dumps(response_json))
         log_zatca_error(
             title="ZATCA Invoice Submission Server Error",
@@ -275,7 +399,7 @@ def _handle_zatca_response(doc, response, invoice_data, payload, zatca_status):
     else:
         _handle_error_response(doc, "FAILED", json.dumps(response_json))
         log_zatca_error(
-            title=f"ZATCA Invoice Submission Failed ({response.status_code})",
+            title=f"ZATCA Invoice Submission Failed ({status_code})",
             message=json.dumps(response_json),
             reference_doctype=doc.doctype,
             reference_name=doc.name,
@@ -569,7 +693,7 @@ def generate_random_number():
     return random.randint(1, 20)
 
 
-def _prepare_invoice_data(doc, config):
+def _prepare_invoice_data(doc, config, validate_dates=True):
     """Prepare invoice data for submission"""
     customer = frappe.get_doc("Customer", doc.customer)
     customer_type = customer.customer_type
@@ -609,7 +733,7 @@ def _prepare_invoice_data(doc, config):
     delivery_date = _format_delivery_date(doc.custom_delivery_date)
 
     # Validate dates if required
-    if config["company"].custom_enforce_date_validation == 1:
+    if validate_dates and config["company"].custom_enforce_date_validation == 1:
         validate_delivery_date(delivery_date, invoice_date, customer_type, doc.posting_time)
 
     # Handle currency
@@ -872,12 +996,18 @@ def round_to_four_places(value):
 
 @frappe.whitelist()
 def resend_einvoice(doc):
-    if isinstance(doc, str):
+    # The form sends the whole document; only its name is trusted
+    if isinstance(doc, str) and doc.lstrip().startswith("{"):
         doc = json.loads(doc)
+    name = doc.get("name") if isinstance(doc, dict) else doc
+    if not isinstance(name, str):
+        frappe.throw(_("Sales Invoice name is required"))
 
-    if isinstance(doc, dict):
-        doc = frappe.get_doc(doc)
-    generate_einvoice(doc)
+    invoice = frappe.get_doc("Sales Invoice", name)
+    invoice.check_permission("submit")
+    if invoice.docstatus != 1:
+        frappe.throw(_("Only submitted invoices can be sent to ZATCA."))
+    generate_einvoice(invoice)
 
 
 @frappe.whitelist()
@@ -910,7 +1040,7 @@ def bulk_resend_einvoices(invoice_names):
                 failed.append({"name": name, "message": _("Not found")})
                 continue
 
-            if not frappe.has_permission("Sales Invoice", "read", doc):
+            if not frappe.has_permission("Sales Invoice", "submit", doc):
                 failed.append({"name": name, "message": _("No permission")})
                 continue
 

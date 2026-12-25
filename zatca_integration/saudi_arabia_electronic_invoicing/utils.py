@@ -418,6 +418,12 @@ def get_pem_details(invoice):
     private_key = csr_settings.private_key_pem_format
     public_key = clean_pem_key(production_csid.public_key, "PUBLIC KEY")
     certificate = (production_csid.certificate or "").strip().replace("\n", "")
+    if not certificate:
+        frappe.throw(
+            _("Production CSID {0} has no certificate. Generate the Production CSID again.").format(
+                production_csid.name
+            )
+        )
 
     return {"private_key": private_key, "public_key": public_key, "certificate": certificate}
 
@@ -430,6 +436,12 @@ def get_pem_compliance_details(csr):
 
     public_key = clean_pem_key(compliance_csid.public_key, "PUBLIC KEY")
     certificate = (compliance_csid.certificate or "").strip().replace("\n", "")
+    if not certificate:
+        frappe.throw(
+            _("Compliance CSID {0} has no certificate. Generate the Compliance CSID again.").format(
+                compliance_csid.name
+            )
+        )
 
     return {"private_key": private_key, "public_key": public_key, "certificate": certificate}
 

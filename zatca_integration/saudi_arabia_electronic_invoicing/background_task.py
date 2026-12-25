@@ -132,6 +132,9 @@ def _run_send_multiple_signed_compliance_invoices_to_zatca():
             },
             fields=["name"],
         )
+        # An invoice ZATCA rejected needs a correction first; resending it would
+        # only use up another invoice counter value every hour.
+        invoices = [row for row in invoices if not _was_rejected(row.name)]
 
         total = len(invoices)
         frappe.logger().info(f"{company.name}: Found {total} invoices to process")
@@ -176,6 +179,17 @@ def _run_send_multiple_signed_compliance_invoices_to_zatca():
             frappe.db.commit()
 
     return results
+
+
+def _was_rejected(invoice_name):
+    codes = frappe.get_all(
+        "Zatca Transactions",
+        filters={"invoice_id": invoice_name},
+        pluck="response_code",
+        order_by="transaction_time desc",
+        limit=1,
+    )
+    return bool(codes) and codes[0] == 400
 
 
 # Notify user on the expiry of the production csid

@@ -52,9 +52,11 @@ class ComplianceCSID(Document):
         }
         data = {"csr": csr_settings.csr}
 
+        response = None
         try:
             response = requests.post(
-                zatca_environment.compliance_csid_api, headers=headers, json=data
+                zatca_environment.compliance_csid_api, headers=headers, json=data,
+                timeout=60,
             )
             response.raise_for_status()
             response_json = response.json()
@@ -312,6 +314,7 @@ class ComplianceCSID(Document):
                 headers=headers,
                 auth=HTTPBasicAuth(self.binary_security_token, self.secret),
                 data=json.dumps(invoice_request),
+                timeout=60,
             )
             response_code = response.status_code
             response_text = response.text
@@ -667,6 +670,7 @@ class ComplianceCSID(Document):
                 headers=headers,
                 auth=HTTPBasicAuth(production_csid.binary_security_token, production_csid.secret),
                 json=data,
+                timeout=60,
             )
 
             # Handle both 200 (ISSUED - Production CSID directly updated) and
